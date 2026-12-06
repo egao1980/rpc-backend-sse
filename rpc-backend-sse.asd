@@ -15,7 +15,9 @@
   :depends-on ("rpc-backend-sse"
                "sse-backend-http"
                "http-server-backend-hunchentoot"
-               "http-backend-dexador"
+               ;; client: the stack's HTTP backend (async × libuv)
+               "http-backend-async"
+               "event-backend-libuv"
                "rove"
                "usocket")
   :pathname "tests"
