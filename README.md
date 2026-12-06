@@ -13,7 +13,7 @@ Part of [cl-stack](https://github.com/egao1980/cl-stack) agent-wire ([brief](htt
               :url "http://127.0.0.1:8080/rpc"))
 ```
 
-`sbcl --load scripts/live-sse-rpc.lisp`
+Live tests (loopback Hunchentoot, client on http-backend-async × libuv) are part of the test suite: `cl-repo test`.
 
 CI: canned [`cl-repository`](https://github.com/egao1980/cl-repository) (`test-system.yml` / `setup-client` + `ci`). Deps from `ghcr.io/egao1980/cl-systems`.
 

@@ -1,5 +1,5 @@
 (defsystem "rpc-backend-sse"
-  :version "0.1.2"
+  :version "0.1.3"
   :description "SSE JSON-RPC transport for rpc-protocol"
   :author "egao1980"
   :license "MIT"
