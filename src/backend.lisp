@@ -10,35 +10,6 @@
 (defun use-sse-rpc-transport (&key url)
   (setf rpc-protocol:*rpc-transport* (make-sse-rpc-transport :url url)))
 
-(defun %octets-to-string (octets)
-  (babel:octets-to-string octets :encoding :utf-8))
-
-(defun %slurp-stream (stream)
-  (if (and (open-stream-p stream)
-           (ignore-errors
-             (let ((et (stream-element-type stream)))
-               (and et (subtypep et 'character)))))
-      (with-output-to-string (out)
-        (loop for c = (read-char stream nil :eof)
-              until (eq c :eof)
-              do (write-char c out)))
-      (let ((bytes (make-array 0 :element-type '(unsigned-byte 8)
-                                  :adjustable t :fill-pointer 0)))
-        (loop for b = (read-byte stream nil :eof)
-              until (eq b :eof)
-              do (vector-push-extend b bytes))
-        (%octets-to-string bytes))))
-
-(defun slurp-env-body (env)
-  (let ((raw (getf env :raw-body)))
-    (cond
-      ((null raw) "")
-      ((stringp raw) raw)
-      ((and (vectorp raw) (not (stringp raw)))
-       (%octets-to-string raw))
-      ((streamp raw) (%slurp-stream raw))
-      (t ""))))
-
 (defun %raise-rpc (msg)
   (let ((err (gethash "error" msg)))
     (if err
@@ -75,13 +46,26 @@
         (rpc-protocol:encode-error-response
          rpc-protocol:+internal-error+ (format nil "~a" c) :id id)))))
 
+(defun %body-error-wire (condition)
+  (rpc-protocol:encode-error-response rpc-protocol:+invalid-request+
+                                      (princ-to-string condition)))
+
 (defun make-rpc-sse-app (handler &key (path nil))
-  "Clack app: POST JSON-RPC, respond with one SSE event whose data is the reply."
-  (sse-backend-clack:make-sse-app
-   (lambda (env)
-     (let ((wire (%dispatch-wire handler (slurp-env-body env))))
-       (list (sse-protocol:make-sse-event :event "message" :data wire))))
-   :path path))
+  "Clack app: POST JSON-RPC, respond with one SSE event whose data is the reply.
+   The body is read first (HTTP-SERVER-PROTOCOL:REQUEST-BODY-TEXT, limit
+   *MAX-REQUEST-BODY-BYTES*); a body error answers its status (413, 400, 415)."
+  (let ((sse-app (sse-backend-clack:make-sse-app
+                  (lambda (env)
+                    (let ((wire (%dispatch-wire handler (getf env '%body))))
+                      (list (sse-protocol:make-sse-event :event "message" :data wire))))
+                  :path path)))
+    (lambda (env)
+      (if (and path (not (string= (or (getf env :path-info) "/") path)))
+          (funcall sse-app env)
+          (handler-case
+              (funcall sse-app (list* '%body (http-server-protocol:request-body-text env) env))
+            (http-server-protocol:request-body-error (c)
+              (http-server-protocol:request-body-error-response c)))))))
 
 (defmethod rpc-protocol:backend-rpc-call
     ((transport sse-rpc-transport) method params &key timeout id)
@@ -133,7 +117,11 @@
   (funcall (find-symbol "USE-CLACK-SSE-BACKEND" :sse-backend-clack))
   (sse-protocol:serve-sse
    (lambda (env)
-     (let ((wire (%dispatch-wire handler (slurp-env-body env))))
+     ;; Events only here: a body error becomes a JSON-RPC error event.
+     (let ((wire (handler-case
+                     (%dispatch-wire handler (http-server-protocol:request-body-text env))
+                   (http-server-protocol:request-body-error (c)
+                     (%body-error-wire c)))))
        (list (sse-protocol:make-sse-event :event "message" :data wire))))
    :host host :port port :path path))
 
