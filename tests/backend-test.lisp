@@ -56,3 +56,20 @@
         (ok (= 3 (rpc-protocol:rpc-call "sum" #(1 2) :transport tx :id 2)))
         (ok (signals (rpc-protocol:rpc-call "nope" nil :transport tx :id 3)
                      'rpc-protocol:rpc-error))))))
+
+(deftest body-limits-in-process
+  ;; #8: bodies go through http-server-protocol's reader.
+  (let ((app (rpc-backend-sse:make-rpc-sse-app #'%echo :path "/rpc")))
+    (let ((http-server-protocol:*max-request-body-bytes* 8))
+      (ok (eql 413 (first (funcall app (list :request-method :post :path-info "/rpc"
+                                             :raw-body (rpc-protocol:encode-request
+                                                        "echo" "hi" :id 1)))))
+          "over the limit: 413"))
+    (ok (eql 400 (first (funcall app (list :request-method :post :path-info "/rpc"
+                                           :raw-body (coerce #(123 255 125)
+                                                             '(vector (unsigned-byte 8)))))))
+        "bad UTF-8: 400")
+    (ok (eql 404 (first (sse-backend-clack:call-sse-app
+                         app (list :request-method :post :path-info "/other"
+                                   :raw-body "{}"))))
+        "other path: 404, body not read")))
