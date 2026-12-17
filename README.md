@@ -17,6 +17,14 @@ Live tests (loopback Hunchentoot, client on http-backend-async × libuv) are par
 
 CI: canned [`cl-repository`](https://github.com/egao1980/cl-repository) (`test-system.yml` / `setup-client` + `ci`). Deps from `ghcr.io/egao1980/cl-systems`.
 
+## Server checks (0.2.0)
+
+`make-rpc-sse-app` (and `rpc-serve` on this transport) refuse before the handler runs: Host / Origin not naming the server, 403 ([middleware-cors](https://github.com/egao1980/middleware-cors) `wrap-origin-guard`; `:allowed-hosts`, `:allowed-origins`); Content-Type not `application/json`, 415. A body that is not one request object gets an error event (-32700 / -32600, `rpc-protocol-json:classify-request`); a handler error other than `rpc-error` is -32603 "internal error". The client signals `rpc-error` for any bad reply.
+
+## Changes
+
+- 0.2.0: Host / Origin guard and Content-Type check (#14); shared request checks, internal error text hidden (#15); `rpc-serve` serves `make-rpc-sse-app`; client replies through `rpc-protocol-json:response-result`. Breaking: in-process callers must send Host and `Content-Type: application/json`.
+
 ## License
 
 MIT

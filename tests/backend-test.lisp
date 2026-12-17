@@ -25,22 +25,38 @@
   (ok (typep (rpc-backend-sse:make-sse-rpc-transport)
              'rpc-backend-sse:sse-rpc-transport)))
 
-(deftest make-rpc-sse-app-in-process
-  (let* ((app (rpc-backend-sse:make-rpc-sse-app #'%echo :path "/rpc"))
-         (body (rpc-protocol:encode-request "echo" "hi" :id 1))
-         (env (list :request-method :post
-                    :path-info "/rpc"
-                    :raw-body body
-                    :headers (make-hash-table :test 'equal)))
-         ;; sse-backend-clack >= 0.1.1 returns a Clack streaming function;
-         ;; call-sse-app drives it and yields (status headers wire-string).
-         (res (sse-backend-clack:call-sse-app app env))
+(defun %env (body &key (host "127.0.0.1:8080") origin (content-type "application/json")
+                    (path "/rpc"))
+  "A Clack env for POST PATH with BODY, as a browser or client would send it."
+  (let ((headers (make-hash-table :test 'equal)))
+    (when host (setf (gethash "host" headers) host))
+    (when origin (setf (gethash "origin" headers) origin))
+    (when content-type (setf (gethash "content-type" headers) content-type))
+    (list* :request-method :post
+           :path-info path
+           :url-scheme "http"
+           :server-port 8080
+           :raw-body body
+           :headers headers
+           (and content-type (list :content-type content-type)))))
+
+(defun %reply (app env)
+  "(status message): APP's status and its one SSE event's data decoded (NIL when the
+answer is not an event stream)."
+  (let* ((res (sse-backend-clack:call-sse-app app env))
          (wire (third res))
-         (evs (with-input-from-string (in wire)
-                (sse-protocol:collect-sse-events in)))
-         (msg (rpc-protocol:decode-message
-               (sse-protocol:sse-event-data (first evs)))))
-    (ok (= 200 (first res)))
+         (events (and (stringp wire)
+                      (search "text/event-stream" (or (getf (second res) :content-type) ""))
+                      (with-input-from-string (in wire)
+                        (sse-protocol:collect-sse-events in)))))
+    (list (first res)
+          (and events (rpc-protocol:decode-message (sse-protocol:sse-event-data (first events)))))))
+
+(deftest make-rpc-sse-app-in-process
+  (destructuring-bind (status msg)
+      (%reply (rpc-backend-sse:make-rpc-sse-app #'%echo :path "/rpc")
+              (%env (rpc-protocol:encode-request "echo" "hi" :id 1)))
+    (ok (= 200 status))
     (ok (equal "hi" (gethash "result" msg)))))
 
 (deftest live-sse-rpc
@@ -61,15 +77,124 @@
   ;; #8: bodies go through http-server-protocol's reader.
   (let ((app (rpc-backend-sse:make-rpc-sse-app #'%echo :path "/rpc")))
     (let ((http-server-protocol:*max-request-body-bytes* 8))
-      (ok (eql 413 (first (funcall app (list :request-method :post :path-info "/rpc"
-                                             :raw-body (rpc-protocol:encode-request
-                                                        "echo" "hi" :id 1)))))
+      (ok (eql 413 (first (funcall app (%env (rpc-protocol:encode-request "echo" "hi" :id 1)))))
           "over the limit: 413"))
-    (ok (eql 400 (first (funcall app (list :request-method :post :path-info "/rpc"
-                                           :raw-body (coerce #(123 255 125)
-                                                             '(vector (unsigned-byte 8)))))))
+    (ok (eql 400 (first (funcall app (%env (coerce #(123 255 125) '(vector (unsigned-byte 8)))))))
         "bad UTF-8: 400")
-    (ok (eql 404 (first (sse-backend-clack:call-sse-app
-                         app (list :request-method :post :path-info "/other"
-                                   :raw-body "{}"))))
+    (ok (eql 404 (first (sse-backend-clack:call-sse-app app (%env "{}" :path "/other"))))
         "other path: 404, body not read")))
+
+;;; #14: a cross-site POST is refused before the handler runs.
+
+(defvar *calls* 0)
+
+(defun %counting (method params)
+  (incf *calls*)
+  (%echo method params))
+
+(defparameter +request+
+  "{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":\"x\",\"id\":1}")
+
+(deftest-parametrize cross-site-post-refused
+    ((host origin content-type allowed-origins status)
+     :ids ("text-plain" "no-content-type" "foreign-origin" "rebinding" "no-host"
+           "null-origin" "same-origin" "no-origin" "listed-origin")
+     ("127.0.0.1:8080" nil "text/plain" nil 415)
+     ("127.0.0.1:8080" nil nil nil 415)
+     ("127.0.0.1:8080" "https://evil.example" "application/json" nil 403)
+     ("evil.example:8080" "http://evil.example:8080" "application/json" nil 403)
+     (nil nil "application/json" nil 403)
+     ("127.0.0.1:8080" "null" "application/json" nil 403)
+     ("127.0.0.1:8080" "http://127.0.0.1:8080" "application/json" nil 200)
+     ("localhost:8080" nil "application/json; charset=utf-8" nil 200)
+     ("localhost:8080" "https://app.example" "application/json" '("https://app.example") 200))
+  (let* ((*calls* 0)
+         (app (rpc-backend-sse:make-rpc-sse-app #'%counting :path "/rpc"
+                                                            :allowed-origins allowed-origins))
+         (res (sse-backend-clack:call-sse-app
+               app (%env +request+ :host host :origin origin :content-type content-type))))
+    (ok (eql status (first res)) (format nil "~a / ~a / ~a -> ~a" host origin content-type
+                                         (first res)))
+    (ok (eql (if (eql status 200) 1 0) *calls*) "the handler runs only when allowed")))
+
+;;; #15: bodies that are not a request object are answered, not signalled.
+
+(defun %code (msg)
+  (and (hash-table-p msg) (hash-table-p (gethash "error" msg))
+       (gethash "code" (gethash "error" msg))))
+
+(deftest-parametrize malformed-bodies
+    ((body code)
+     :ids ("truncated" "scalar" "empty-batch" "batch" "string" "method-number" "id-object")
+     ("{\"jsonrpc\"" rpc-protocol:+parse-error+)
+     ("42" rpc-protocol:+invalid-request+)
+     ("[]" rpc-protocol:+invalid-request+)
+     ("[{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":1},{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":2}]"
+      rpc-protocol:+invalid-request+)
+     ("\"echo\"" rpc-protocol:+invalid-request+)
+     ("{\"jsonrpc\":\"2.0\",\"method\":42,\"id\":1}" rpc-protocol:+invalid-request+)
+     ("{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":{}}" rpc-protocol:+invalid-request+))
+  (let ((reply (handler-case (%reply (rpc-backend-sse:make-rpc-sse-app #'%echo :path "/rpc")
+                                     (%env body))
+                 (error (c) (list :escaped (princ-to-string c))))))
+    (ok (and (integerp (first reply)) (< (first reply) 500))
+        (format nil "~a: answered below 500, got ~s" body (first reply)))
+    (ok (eql code (%code (second reply))))))
+
+(deftest internal-errors-hide-their-text
+  (flet ((leaky (method params)
+           (declare (ignore method params))
+           (error "secret /etc/passwd detail")))
+    (let ((msg (second (%reply (rpc-backend-sse:make-rpc-sse-app #'leaky :path "/rpc")
+                               (%env (rpc-protocol:encode-request "x" nil :id 3))))))
+      (ok (eql rpc-protocol:+internal-error+ (%code msg)))
+      (ok (equal "internal error" (gethash "message" (gethash "error" msg)))))))
+
+;;; rpc-backend-http#13 finding 12: the client.
+
+(defun %fixed-sse-app (data)
+  (sse-backend-clack:make-sse-app
+   (lambda (env)
+     (declare (ignore env))
+     (list (if data
+               (sse-protocol:make-sse-event :event "message" :data data)
+               (sse-protocol:make-sse-event :event "message" :data ""))))))
+
+(deftest client-bad-response-shapes-are-rpc-errors
+  (%bind)
+  (dolist (data '("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":\"boom\"}"
+                  "[{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":1}]"
+                  "42" nil))
+    (let ((port (%free-port)))
+      (http-server-protocol:with-server (s (%fixed-sse-app data) :host "127.0.0.1" :port port)
+        (sleep 0.2)
+        (let ((tx (rpc-backend-sse:make-sse-rpc-transport
+                   :url (format nil "http://127.0.0.1:~a/rpc" port))))
+          (ok (eq :rpc-error
+                  (handler-case (progn (rpc-protocol:rpc-call "x" nil :transport tx :id 1) :none)
+                    (rpc-protocol:rpc-error () :rpc-error)
+                    (error (c) (type-of c))))
+              (format nil "rpc-call on ~s" data)))))))
+
+(deftest live-serve-refuses-foreign-origin
+  (%bind)
+  (let* ((port (%free-port))
+         (url (format nil "http://127.0.0.1:~a/rpc" port))
+         (server (rpc-protocol:backend-rpc-serve (rpc-backend-sse:make-sse-rpc-transport)
+                                                 #'%echo :port port :path "/rpc")))
+    (unwind-protect
+         (progn
+           (sleep 0.2)
+           (let ((res (http:post url :content +request+
+                                     :headers '(("content-type" . "application/json")
+                                                ("origin" . "https://evil.example")))))
+             (ok (eql 403 (http-protocol:response-status res)) "rpc-serve: foreign Origin, 403"))
+           (let ((res (http:post url :content +request+
+                                     :headers '(("content-type" . "text/plain")))))
+             (ok (eql 415 (http-protocol:response-status res)) "rpc-serve: text/plain, 415"))
+           (ok (equal "x" (rpc-protocol:rpc-call "echo" "x"
+                                                 :transport (rpc-backend-sse:make-sse-rpc-transport
+                                                             :url url)
+                                                 :id 1))
+               "the client still gets through"))
+      (http-server-protocol:stop server))))

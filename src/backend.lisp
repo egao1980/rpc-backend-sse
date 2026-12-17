@@ -10,62 +10,61 @@
 (defun use-sse-rpc-transport (&key url)
   (setf rpc-protocol:*rpc-transport* (make-sse-rpc-transport :url url)))
 
-(defun %raise-rpc (msg)
-  (let ((err (gethash "error" msg)))
-    (if err
-        (error 'rpc-protocol:rpc-error
-               :code (or (gethash "code" err) rpc-protocol:+internal-error+)
-               :message (gethash "message" err)
-               :data (gethash "data" err))
-        (gethash "result" msg))))
-
 (defun %dispatch-wire (handler body)
-  (let* ((msg (if (plusp (length body))
-                  (rpc-protocol:decode-message body)
-                  (error 'rpc-protocol:rpc-error
-                         :message "empty JSON-RPC body"
-                         :code rpc-protocol:+invalid-request+)))
-         (method (gethash "method" msg))
-         (params (gethash "params" msg))
-         (id (gethash "id" msg)))
-    (unless method
-      (return-from %dispatch-wire
-        (rpc-protocol:encode-error-response
-         rpc-protocol:+invalid-request+ "missing method" :id id)))
-    (handler-case
-        (let ((result (funcall handler method params)))
-          (if id
-              (rpc-protocol:encode-response result :id id)
-              (rpc-protocol:encode-notification "ack" t)))
-      (rpc-protocol:rpc-error (c)
-        (rpc-protocol:encode-error-response
-         (rpc-protocol:rpc-error-code c)
-         (or (rpc-protocol:rpc-error-message c) "rpc error")
-         :id id :data (rpc-protocol:rpc-error-data c)))
-      (error (c)
-        (rpc-protocol:encode-error-response
-         rpc-protocol:+internal-error+ (format nil "~a" c) :id id)))))
+  "The wire answer to the JSON-RPC BODY (RPC-PROTOCOL-JSON:CLASSIFY-REQUEST, one
+request per POST): the response, an \"ack\" notification for a notification, or
+the error response. A handler's condition: RPC-PROTOCOL-JSON:ENCODE-CONDITION-RESPONSE."
+  (multiple-value-bind (kind msg) (rpc-protocol-json:classify-request body :batch nil)
+    (if (eq kind :error)
+        msg
+        (multiple-value-bind (id has-id) (gethash "id" msg)
+          (handler-case
+              (let ((result (funcall handler (gethash "method" msg) (gethash "params" msg))))
+                (if has-id
+                    (rpc-protocol:encode-response result :id id)
+                    (rpc-protocol:encode-notification "ack" t)))
+            (error (c)
+              (rpc-protocol-json:encode-condition-response c :id (and has-id id))))))))
 
-(defun %body-error-wire (condition)
-  (rpc-protocol:encode-error-response rpc-protocol:+invalid-request+
-                                      (princ-to-string condition)))
+(defun %json-content-type-p (env)
+  "True when ENV's Content-Type is application/json (parameters allowed)."
+  (let ((value (getf env :content-type)))
+    (and (stringp value)
+         (let ((type (handler-case (mime-protocol:parse-media-type value)
+                       (mime-protocol:mime-parse-error () nil))))
+           (and type
+                (string-equal "application" (mime-protocol:media-type-type type))
+                (string-equal "json" (mime-protocol:media-type-subtype type)))))))
 
-(defun make-rpc-sse-app (handler &key (path nil))
+(defun make-rpc-sse-app (handler &key (path nil) allowed-hosts allowed-origins)
   "Clack app: POST JSON-RPC, respond with one SSE event whose data is the reply.
-   The body is read first (HTTP-SERVER-PROTOCOL:REQUEST-BODY-TEXT, limit
-   *MAX-REQUEST-BODY-BYTES*); a body error answers its status (413, 400, 415)."
-  (let ((sse-app (sse-backend-clack:make-sse-app
-                  (lambda (env)
-                    (let ((wire (%dispatch-wire handler (getf env '%body))))
-                      (list (sse-protocol:make-sse-event :event "message" :data wire))))
-                  :path path)))
+   Refused before HANDLER runs: another PATH (404), a Host or Origin that does not
+   name the server (403; ALLOWED-HOSTS, ALLOWED-ORIGINS as
+   MIDDLEWARE-CORS:WRAP-ORIGIN-GUARD), a Content-Type other than application/json
+   (415), a body error (HTTP-SERVER-PROTOCOL:REQUEST-BODY-TEXT: 413, 400, 415).
+   A body that is not one request object: an error event (-32700 / -32600)."
+  (let* ((sse-app (sse-backend-clack:make-sse-app
+                   (lambda (env)
+                     (let ((wire (%dispatch-wire handler (getf env '%body))))
+                       (list (sse-protocol:make-sse-event :event "message" :data wire))))
+                   :path path))
+         (guarded (middleware-cors:wrap-origin-guard
+                   (lambda (env)
+                     (cond ((not (%json-content-type-p env))
+                            '(415 (:content-type "text/plain")
+                              ("Content-Type must be application/json")))
+                           (t
+                            (handler-case
+                                (funcall sse-app
+                                         (list* '%body (http-server-protocol:request-body-text env)
+                                                env))
+                              (http-server-protocol:request-body-error (c)
+                                (http-server-protocol:request-body-error-response c))))))
+                   :allowed-hosts allowed-hosts :allowed-origins allowed-origins)))
     (lambda (env)
       (if (and path (not (string= (or (getf env :path-info) "/") path)))
           (funcall sse-app env)
-          (handler-case
-              (funcall sse-app (list* '%body (http-server-protocol:request-body-text env) env))
-            (http-server-protocol:request-body-error (c)
-              (http-server-protocol:request-body-error-response c)))))))
+          (funcall guarded env)))))
 
 (defmethod rpc-protocol:backend-rpc-call
     ((transport sse-rpc-transport) method params &key timeout id)
@@ -89,7 +88,7 @@
              (error 'rpc-protocol:rpc-error
                     :message "SSE RPC stream ended before a response"
                     :code rpc-protocol:+internal-error+))
-           (%raise-rpc (rpc-protocol:decode-message (sse-protocol:sse-event-data ev))))
+           (rpc-protocol-json:response-result (sse-protocol:sse-event-data ev)))
       (sse-protocol:close-sse conn))))
 
 (defmethod rpc-protocol:backend-rpc-notify
@@ -111,18 +110,15 @@
 
 (defmethod rpc-protocol:backend-rpc-serve
     ((transport sse-rpc-transport) handler &key (host "127.0.0.1") (port 8080)
-                                             (path "/"))
-  (unless (find-package :sse-backend-clack)
-    (asdf:load-system "sse-backend-clack"))
-  (funcall (find-symbol "USE-CLACK-SSE-BACKEND" :sse-backend-clack))
-  (sse-protocol:serve-sse
-   (lambda (env)
-     ;; Events only here: a body error becomes a JSON-RPC error event.
-     (let ((wire (handler-case
-                     (%dispatch-wire handler (http-server-protocol:request-body-text env))
-                   (http-server-protocol:request-body-error (c)
-                     (%body-error-wire c)))))
-       (list (sse-protocol:make-sse-event :event "message" :data wire))))
-   :host host :port port :path path))
+                                             (path "/") allowed-hosts allowed-origins)
+  "Serve MAKE-RPC-SSE-APP (all its checks) on HOST:PORT through
+HTTP-SERVER-PROTOCOL:SERVE; Hunchentoot when no server backend is bound."
+  (unless http-server-protocol:*http-server-backend*
+    (asdf:load-system "http-server-backend-hunchentoot")
+    (funcall (find-symbol "USE-HUNCHENTOOT-BACKEND" :http-server-backend-hunchentoot)))
+  (http-server-protocol:serve (make-rpc-sse-app handler :path path
+                                                        :allowed-hosts allowed-hosts
+                                                        :allowed-origins allowed-origins)
+                              :host host :port port))
 
 (use-sse-rpc-transport)
