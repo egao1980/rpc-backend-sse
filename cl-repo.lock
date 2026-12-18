@@ -199,8 +199,8 @@
  (:system "rove" :version "0.13.3" :index-digest
   "sha256:0091f1a087230a6e0b7f916c4a6305b4d601ed5ac44029f2b92a3eaed7a5b51e"
   :registry "https://ghcr.io")
- (:system "rpc-protocol" :version "0.2.0" :index-digest
-  "sha256:2c9f74f29eb6e81b78fe5a3d4197fed76b5ed56b2522e964090b9002f1962385"
+ (:system "rpc-protocol" :version "0.3.0" :index-digest
+  "sha256:1dade33544390fe82a43dd459be9f8bf1ffd9d15a4e919295adbc59220b0bff5"
   :registry "https://ghcr.io")
  (:system "rpc-protocol-json" :version "0.2.0" :index-digest
   "sha256:1d05910c24e0f3f3c662873e33b8a704036cc8dc72c026bf1a652ce622431c6c"
@@ -266,4 +266,4 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("rpc-backend-sse.asd"
-   "sha256:2dbb1882880282cca3b5b65b53bb987af609f276785a184fa42b6bcf4e4e05f0")))
+   "sha256:12ece1f270e10dd4550bfaf8109028be36bde39f554b7221b43756a13ae7b4ed")))

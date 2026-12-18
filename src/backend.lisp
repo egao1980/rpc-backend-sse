@@ -36,16 +36,21 @@ the error response. A handler's condition: RPC-PROTOCOL-JSON:ENCODE-CONDITION-RE
                 (string-equal "application" (mime-protocol:media-type-type type))
                 (string-equal "json" (mime-protocol:media-type-subtype type)))))))
 
-(defun make-rpc-sse-app (handler &key (path nil) allowed-hosts allowed-origins)
+(defun make-rpc-sse-app (handler &key (path nil) allowed-hosts allowed-origins authenticate)
   "Clack app: POST JSON-RPC, respond with one SSE event whose data is the reply.
    Refused before HANDLER runs: another PATH (404), a Host or Origin that does not
    name the server (403; ALLOWED-HOSTS, ALLOWED-ORIGINS as
    MIDDLEWARE-CORS:WRAP-ORIGIN-GUARD), a Content-Type other than application/json
    (415), a body error (HTTP-SERVER-PROTOCOL:REQUEST-BODY-TEXT: 413, 400, 415).
-   A body that is not one request object: an error event (-32700 / -32600)."
+   A body that is not one request object: an error event (-32700 / -32600).
+   AUTHENTICATE (0.3.0): a function of the Clack env → principal or NIL, called
+   once per request after those checks; HANDLER runs with
+   RPC-PROTOCOL:*RPC-PRINCIPAL* bound to its value (NIL without AUTHENTICATE:
+   anonymous). NIL is served, not refused: put a gate in front to refuse."
   (let* ((sse-app (sse-backend-clack:make-sse-app
                    (lambda (env)
-                     (let ((wire (%dispatch-wire handler (getf env '%body))))
+                     (let ((wire (let ((rpc-protocol:*rpc-principal* (getf env '%principal)))
+                                   (%dispatch-wire handler (getf env '%body)))))
                        (list (sse-protocol:make-sse-event :event "message" :data wire))))
                    :path path))
          (guarded (middleware-cors:wrap-origin-guard
@@ -55,9 +60,12 @@ the error response. A handler's condition: RPC-PROTOCOL-JSON:ENCODE-CONDITION-RE
                               ("Content-Type must be application/json")))
                            (t
                             (handler-case
-                                (funcall sse-app
-                                         (list* '%body (http-server-protocol:request-body-text env)
-                                                env))
+                                (let ((body (http-server-protocol:request-body-text env)))
+                                  (funcall sse-app
+                                           (list* '%body body
+                                                  '%principal (and authenticate
+                                                                   (funcall authenticate env))
+                                                  env)))
                               (http-server-protocol:request-body-error (c)
                                 (http-server-protocol:request-body-error-response c))))))
                    :allowed-hosts allowed-hosts :allowed-origins allowed-origins)))
@@ -110,15 +118,17 @@ the error response. A handler's condition: RPC-PROTOCOL-JSON:ENCODE-CONDITION-RE
 
 (defmethod rpc-protocol:backend-rpc-serve
     ((transport sse-rpc-transport) handler &key (host "127.0.0.1") (port 8080)
-                                             (path "/") allowed-hosts allowed-origins)
-  "Serve MAKE-RPC-SSE-APP (all its checks) on HOST:PORT through
-HTTP-SERVER-PROTOCOL:SERVE; Hunchentoot when no server backend is bound."
+                                             (path "/") allowed-hosts allowed-origins
+                                             authenticate)
+  "Serve MAKE-RPC-SSE-APP (all its checks, AUTHENTICATE included) on HOST:PORT
+through HTTP-SERVER-PROTOCOL:SERVE; Hunchentoot when no server backend is bound."
   (unless http-server-protocol:*http-server-backend*
     (asdf:load-system "http-server-backend-hunchentoot")
     (funcall (find-symbol "USE-HUNCHENTOOT-BACKEND" :http-server-backend-hunchentoot)))
   (http-server-protocol:serve (make-rpc-sse-app handler :path path
                                                         :allowed-hosts allowed-hosts
-                                                        :allowed-origins allowed-origins)
+                                                        :allowed-origins allowed-origins
+                                                        :authenticate authenticate)
                               :host host :port port))
 
 (use-sse-rpc-transport)
