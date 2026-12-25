@@ -26,22 +26,13 @@ the error response. A handler's condition: RPC-PROTOCOL-JSON:ENCODE-CONDITION-RE
             (error (c)
               (rpc-protocol-json:encode-condition-response c :id (and has-id id))))))))
 
-(defun %json-content-type-p (env)
-  "True when ENV's Content-Type is application/json (parameters allowed)."
-  (let ((value (getf env :content-type)))
-    (and (stringp value)
-         (let ((type (handler-case (mime-protocol:parse-media-type value)
-                       (mime-protocol:mime-parse-error () nil))))
-           (and type
-                (string-equal "application" (mime-protocol:media-type-type type))
-                (string-equal "json" (mime-protocol:media-type-subtype type)))))))
-
 (defun make-rpc-sse-app (handler &key (path nil) allowed-hosts allowed-origins authenticate)
   "Clack app: POST JSON-RPC, respond with one SSE event whose data is the reply.
    Refused before HANDLER runs: another PATH (404), a Host or Origin that does not
    name the server (403; ALLOWED-HOSTS, ALLOWED-ORIGINS as
    MIDDLEWARE-CORS:WRAP-ORIGIN-GUARD), a Content-Type other than application/json
-   (415), a body error (HTTP-SERVER-PROTOCOL:REQUEST-BODY-TEXT: 413, 400, 415).
+   or a body error (HTTP-SERVER-PROTOCOL:REQUEST-BODY-TEXT with :REQUIRE-TYPE:
+   415, 413, 400).
    A body that is not one request object: an error event (-32700 / -32600).
    AUTHENTICATE (0.3.0): a function of the Clack env → principal or NIL, called
    once per request after those checks; HANDLER runs with
@@ -55,19 +46,16 @@ the error response. A handler's condition: RPC-PROTOCOL-JSON:ENCODE-CONDITION-RE
                    :path path))
          (guarded (middleware-cors:wrap-origin-guard
                    (lambda (env)
-                     (cond ((not (%json-content-type-p env))
-                            '(415 (:content-type "text/plain")
-                              ("Content-Type must be application/json")))
-                           (t
-                            (handler-case
-                                (let ((body (http-server-protocol:request-body-text env)))
-                                  (funcall sse-app
-                                           (list* '%body body
-                                                  '%principal (and authenticate
-                                                                   (funcall authenticate env))
-                                                  env)))
-                              (http-server-protocol:request-body-error (c)
-                                (http-server-protocol:request-body-error-response c))))))
+                     (handler-case
+                         (let ((body (http-server-protocol:request-body-text
+                                      env :require-type "application/json")))
+                           (funcall sse-app
+                                    (list* '%body body
+                                           '%principal (and authenticate
+                                                            (funcall authenticate env))
+                                           env)))
+                       (http-server-protocol:request-body-error (c)
+                         (http-server-protocol:request-body-error-response c))))
                    :allowed-hosts allowed-hosts :allowed-origins allowed-origins)))
     (lambda (env)
       (if (and path (not (string= (or (getf env :path-info) "/") path)))

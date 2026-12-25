@@ -1,14 +1,13 @@
 (defsystem "rpc-backend-sse"
-  :version "0.3.0"
+  :version "0.3.1"
   :description "SSE JSON-RPC transport for rpc-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "rpc-protocol" "0.3.0")
                (:version "rpc-protocol-json" "0.2.0")
                "sse-protocol" (:version "sse-backend-clack" "0.1.1")
-               (:version "http-server-protocol" "0.8.0")
-               (:version "middleware-cors" "0.4.0")
-               "mime-protocol")
+               (:version "http-server-protocol" "0.10.0")
+               (:version "middleware-cors" "0.4.0"))
   :properties (:cl-repo (:ci (:with ("dissect"))))
   :serial t
   :pathname "src"

@@ -145,8 +145,8 @@
  (:system "http-server-backend-hunchentoot" :version "0.6.3" :index-digest
   "sha256:4d580da51e13a9a6cde52303d5667b7bec608cf51455fcb6e15ccee7d1168f25"
   :registry "https://ghcr.io")
- (:system "http-server-protocol" :version "0.9.0" :index-digest
-  "sha256:9ed71bf184cadbe7b37833ed4ec9a02636ee3889f2f250632250de12b09e27c8"
+ (:system "http-server-protocol" :version "0.10.0" :index-digest
+  "sha256:8b7b444893c924e78deebaf74388032ef0156f0996edef45ca6a0f9e4371826a"
   :registry "https://ghcr.io")
  (:system "hunchentoot" :version "1.3.1" :index-digest
   "sha256:73209acf94680d47254a6f36060b7dbebe9cb848218394c314b8f22973b76d4c"
@@ -248,6 +248,9 @@
  (:system "static-vectors" :version "1.9.3" :index-digest
   "sha256:5adc93214311a4515662c668e85baca2ebaa1efa972962027b393024d9b09901"
   :registry "https://ghcr.io")
+ (:system "sysinfo-backend-darwin" :version "0.1.1" :index-digest
+  "sha256:22721f6c6f81770ba0af9a8ecd61278534f52272fbf9488d2393f010d1d91185"
+  :registry "https://ghcr.io")
  (:system "sysinfo-backend-windows" :version "0.1.1" :index-digest
   "sha256:4d97a2e0af85d6b0f83c788ef3efd579ac774a8c4c72d792a1330c6b6655c5e5"
   :registry "https://ghcr.io")
@@ -284,4 +287,4 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("rpc-backend-sse.asd"
-   "sha256:3d6c2c6f3fff8b824d7b0e226313c8bea56ec3b4fea1cde5d7f43a1fabfb462b")))
+   "sha256:2e47d714b69f990d372c01f96ac9e786561b2c55f098b82232cbe75142e344ae")))
